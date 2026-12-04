@@ -13,7 +13,7 @@ import { google } from "googleapis";
 const DEFAULT_TZ = "Asia/Jakarta";
 const SCAN_WINDOW = 400;
 const BYPASS_HEADER = "bypass";
-const FLAG_TRUE = ["true", "yes", "1"];
+const FLAG_TRUE = ["true", "yes", "1", "y", "x"];
 const SHEETS = { workers: "WORKERS", attendance: "ATTENDANCE", config: "CONFIG", payroll: "PAYROLL" };
 
 const json = (status, body) => ({
@@ -100,6 +100,7 @@ async function handleAttendance(book, chatId, user, loc, eventDate, force) {
   if (Number.isNaN(officeLat) || Number.isNaN(officeLng)) throw new Error("CONFIG OFFICE_LAT/OFFICE_LNG invalid");
   const dist = Math.round(meters(loc.latitude, loc.longitude, officeLat, officeLng));
   const maxRadius = num(cfg.MAX_RADIUS_METERS, 100);
+  console.log("geo", user.id, "bypass=" + user.bypass, "dist=" + dist, "radius=" + maxRadius, "cfgRadius=" + cfg.MAX_RADIUS_METERS);
   if (!user.bypass && dist > maxRadius) {
     return send(chatId, `❌ <b>Outside Work Zone</b>\nDistance: <b>${dist}m</b> (Max allowed: ${maxRadius}m).\nMove closer to the site and try again.`);
   }
@@ -336,13 +337,19 @@ async function patchCheckout(book, row, time, loc, dist, otMins, otPay) {
 
 function toConfig(rows) {
   const map = {};
-  for (const r of rows.slice(1)) if (r[0]) map[String(r[0]).trim()] = r[1];
+  for (const r of rows) {
+    const key = String(r[0] || "").trim();
+    if (!key || key.toLowerCase() === "key") continue;
+    map[key] = r[1];
+    map[key.toUpperCase()] = r[1];
+  }
   return map;
 }
 
 function toWorkers(rows) {
   const headers = (rows[0] || []).map((h) => String(h).trim().toLowerCase());
-  const bypassCol = headers.indexOf(BYPASS_HEADER);
+  const bypassCol = headers.findIndex((h) => h === "bypass" || h === "baypass" || h.includes("bypass") || h.includes("baypass"));
+  console.log("workers header", headers.join("|"), "bypassCol=" + bypassCol);
   return {
     rows: rows.slice(1).map((r) => ({
       id: String(r[0] || "").trim(),
@@ -350,9 +357,14 @@ function toWorkers(rows) {
       role: String(r[2] || "").trim(),
       rate: Number(r[3] || 0),
       status: String(r[4] || "").trim().toLowerCase(),
-      bypass: bypassCol !== -1 && FLAG_TRUE.includes(String(r[bypassCol] || "").trim().toLowerCase()),
+      bypass: bypassCol !== -1 && isOn(r[bypassCol]),
     })),
   };
+}
+
+function isOn(value) {
+  if (value === true) return true;
+  return FLAG_TRUE.includes(String(value || "").trim().toLowerCase());
 }
 
 function toAttendance(rows) {

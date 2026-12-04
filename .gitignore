@@ -1,0 +1,5 @@
+*.zip
+*.rar
+*.tar.gz
+*.7z
+env.example
