@@ -27,12 +27,16 @@ export async function handler(event) {
 
   const secret = process.env.WEBHOOK_SECRET;
   const got = event.queryStringParameters && event.queryStringParameters.secret;
-  if (secret && got !== secret) return json(200, { ok: true });
+  if (secret && got !== secret) {
+    console.warn("webhook secret mismatch - check ?secret= in the webhook URL vs WEBHOOK_SECRET env");
+    return json(200, { ok: true });
+  }
 
   let update;
   try { update = JSON.parse(event.body || "{}"); }
   catch { return json(200, { ok: true }); }
 
+  console.log("update", update.update_id, update.message ? (update.message.text || (update.message.location ? "location" : "other")) : Object.keys(update).join(","));
   try {
     await handleUpdate(update);
   } catch (err) {
@@ -58,13 +62,14 @@ async function handleUpdate(update) {
   }
 
   if (msg.location) {
+    const loc = msg.location;
     if (msg.forward_date || msg.forward_from || msg.forward_origin) {
       return send(chatId, "⚠️ Forwarded locations are not allowed. Tap the button to send your live GPS.");
     }
-    if (msg.location.live_period) {
+    if (loc.live_period) {
       return send(chatId, "⚠️ Please use the <b>Send Location</b> button (not Live Location).");
     }
-    return handleAttendance(book, chatId, user, msg.location, new Date(msg.date * 1000), false);
+    return handleAttendance(book, chatId, user, loc, new Date(msg.date * 1000), false);
   }
 
   const cfg = book.config;
@@ -242,6 +247,7 @@ function overtimeMinutes(actual, end, tick) {
 }
 
 function toSeconds(t) {
+  if (typeof t === "number") return Math.round(t * 86400) % 86400; // sheet time cell = fraction of a day
   const m = String(t).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?$/);
   if (!m) throw new Error("Invalid time value: " + t);
   let h = +m[1];
@@ -272,7 +278,7 @@ function fmt(date, tz, pattern) {
 }
 
 function num(v, fallback) { const n = Number(v); return Number.isFinite(n) ? n : fallback; }
-function esc(s) { return String(s).replace(/&/g, "&").replace(/</g, "<").replace(/>/g, ">"); }
+function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 function rp(n) { return Number(n || 0).toLocaleString("id-ID"); }
 function deny(chatId) { return send(chatId, "⛔ You don't have permission for this action."); }
 
@@ -284,10 +290,10 @@ async function openBook() {
   const sheets = google.sheets({ version: "v4", auth });
   const id = process.env.SPREADSHEET_ID;
   const [cfg, workers, attendance, payroll] = await Promise.all([
-    read(sheets, id, `${SHEETS.config}!A:B`),
+    read(sheets, id, `${SHEETS.config}!A:B`, true),
     read(sheets, id, `${SHEETS.workers}!A:Z`),
     read(sheets, id, `${SHEETS.attendance}!A:P`),
-    read(sheets, id, `${SHEETS.payroll}!A:J`),
+    read(sheets, id, `${SHEETS.payroll}!A:J`, true),
   ]);
   return {
     sheets, id,
@@ -298,8 +304,11 @@ async function openBook() {
   };
 }
 
-async function read(sheets, spreadsheetId, range) {
-  const res = await sheets.spreadsheets.values.get({ spreadsheetId, range });
+async function read(sheets, spreadsheetId, range, raw = false) {
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId, range,
+    ...(raw ? { valueRenderOption: "UNFORMATTED_VALUE" } : {}),
+  });
   return res.data.values || [];
 }
 
